@@ -52,6 +52,7 @@ class AnnotationOverlayService : Service() {
     private lateinit var btnArrow: TextView
     private lateinit var btnRect: TextView
     private lateinit var btnCircle: TextView
+    private lateinit var btnCamLock: TextView
     private lateinit var dotRed: View
     private lateinit var dotYellow: View
     private lateinit var dotCyan: View
@@ -70,12 +71,12 @@ class AnnotationOverlayService : Service() {
         val channelId = "annotation_overlay_channel"
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel(channelId, "Screen Annotation", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(channelId, "Screen Annotation & Lock Menu", NotificationManager.IMPORTANCE_LOW)
         )
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Annotation Tool Ready")
-            .setContentText("Tap the middle-right icon to draw on screen")
+            .setContentTitle("Annotation & FaceCam Lock Ready")
+            .setContentText("Tap middle-right pencil icon to draw or lock/unlock FaceCam")
             .setSmallIcon(android.R.drawable.ic_menu_edit)
             .setOngoing(true)
             .build()
@@ -143,6 +144,19 @@ class AnnotationOverlayService : Service() {
         dotYellow = makeColorDot(colorYellow) { selectColor(colorYellow) }
         dotCyan = makeColorDot(colorCyan) { selectColor(colorCyan) }
 
+        // FaceCam Lock / Unlock button right inside the floating Pencil menu:
+        // - Locked (🔒): FaceCam is frozen in place & touches pass through to apps behind it
+        // - Unlocked (🔓): Automatically exits drawing mode so you can drag/resize FaceCam right away
+        btnCamLock = makeToolButton("🔓") {
+            val newLocked = !OverlayState.isCameraLocked.value
+            OverlayState.isCameraLocked.value = newLocked
+            updateCameraLockButton()
+            if (!newLocked) {
+                // Exit drawing canvas pass-through so user can immediately drag/resize FaceCam
+                setDrawingMode(false)
+            }
+        }
+
         val btnClear = makeToolButton("🗑") { canvasView.clearAll() }
         val btnDone = makeToolButton("✓") { setDrawingMode(false) }.apply {
             setTextColor(Color.parseColor("#00FF9D"))
@@ -159,6 +173,7 @@ class AnnotationOverlayService : Service() {
         toolbarLayout.addView(dotYellow)
         toolbarLayout.addView(dotCyan)
         toolbarLayout.addView(makeDivider())
+        toolbarLayout.addView(btnCamLock)
         toolbarLayout.addView(btnClear)
         toolbarLayout.addView(btnDone)
         toolbarLayout.addView(btnClose)
@@ -176,7 +191,7 @@ class AnnotationOverlayService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = screenWidth - dp(54)
-            y = (screenHeight * 0.48f).roundToInt()
+            y = (screenHeight * 0.45f).roundToInt()
         }
 
         var startX = 0
@@ -222,6 +237,7 @@ class AnnotationOverlayService : Service() {
 
         updateToolHighlights()
         updateColorHighlights()
+        updateCameraLockButton()
         windowManager.addView(controlContainer, controlParams)
     }
 
@@ -229,6 +245,9 @@ class AnnotationOverlayService : Service() {
         isDrawingMode = enabled
         triggerButton.visibility = if (enabled) View.GONE else View.VISIBLE
         toolbarLayout.visibility = if (enabled) View.VISIBLE else View.GONE
+        if (enabled) {
+            updateCameraLockButton()
+        }
 
         canvasParams.flags = if (enabled) {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -241,6 +260,16 @@ class AnnotationOverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
         }
         windowManager.updateViewLayout(canvasView, canvasParams)
+    }
+
+    private fun updateCameraLockButton() {
+        val locked = OverlayState.isCameraLocked.value
+        btnCamLock.text = if (locked) "🔒" else "🔓"
+        btnCamLock.background = if (locked) {
+            makeCircleBg(Color.parseColor("#4000FF9D"), Color.parseColor("#00FF9D"), dp(1))
+        } else {
+            makeCircleBg(Color.parseColor("#33FFE600"), Color.parseColor("#FFE600"), dp(1))
+        }
     }
 
     private fun selectTool(tool: DrawTool) {
@@ -271,9 +300,9 @@ class AnnotationOverlayService : Service() {
         return TextView(this).apply {
             text = label
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(36)).apply {
                 topMargin = dp(2)
                 bottomMargin = dp(2)
             }
@@ -284,7 +313,7 @@ class AnnotationOverlayService : Service() {
     private fun makeColorDot(color: Int, onClick: () -> Unit): View {
         return View(this).apply {
             background = makeCircleBg(color, Color.TRANSPARENT, 0)
-            layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
                 topMargin = dp(4)
                 bottomMargin = dp(4)
             }

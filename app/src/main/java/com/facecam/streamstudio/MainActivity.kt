@@ -90,10 +90,11 @@ fun FaceCamStudioScreen() {
     val heightPercent by OverlayState.heightPercent.collectAsState()
     val isMirrored by OverlayState.isMirrored.collectAsState()
     val brightnessBoost by OverlayState.brightnessBoost.collectAsState()
+    val facePanRatio by OverlayState.facePanRatio.collectAsState()
+    val isCameraLocked by OverlayState.isCameraLocked.collectAsState()
     val isCameraOverlayRunning by OverlayState.isCameraOverlayRunning.collectAsState()
     val isAnnotationRunning by OverlayState.isAnnotationRunning.collectAsState()
 
-    // Toggle for Mode A (Native Split-Screen): hides controls so camera fills the split pane
     var splitScreenCleanMode by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -186,7 +187,7 @@ fun FaceCamStudioScreen() {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height((240 * (heightPercent / 0.35f)).coerceIn(150f, 300f).dp)
+                .height((220 * (heightPercent / 0.35f)).coerceIn(140f, 280f).dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(Color(0xFF141720)),
             contentAlignment = Alignment.Center
@@ -199,10 +200,15 @@ fun FaceCamStudioScreen() {
                 }
                 isCameraOverlayRunning -> {
                     Text(
-                        text = "Top Pinned Camera Overlay is Active\n(Pinch to zoom • Drag vertically to frame)",
-                        color = Color(0xFF00E5FF),
+                        text = if (isCameraLocked) {
+                            "FaceCam LOCKED (Touch Pass-Through Active)\nUnlock from the floating Pencil menu (🔓) to move/resize"
+                        } else {
+                            "FaceCam UNLOCKED (Adjustable)\nDrag to move • Drag ⤡ corner to resize • 2-finger pinch to zoom"
+                        },
+                        color = if (isCameraLocked) Color(0xFF00FF9D) else Color(0xFF00E5FF),
                         fontSize = 13.sp,
-                        lineHeight = 18.sp
+                        lineHeight = 18.sp,
+                        modifier = Modifier.padding(12.dp)
                     )
                 }
                 else -> {
@@ -245,9 +251,31 @@ fun FaceCamStudioScreen() {
                     )
                 ) {
                     Text(
-                        text = if (isCameraOverlayRunning) "Stop Top Pinned Camera" else "Launch Top Pinned Camera (Mode B)",
+                        text = if (isCameraOverlayRunning) "Stop Floating FaceCam" else "Launch Floating FaceCam (Mode B)",
                         fontWeight = FontWeight.Bold
                     )
+                }
+
+                if (isCameraOverlayRunning) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { OverlayState.isCameraLocked.value = !isCameraLocked },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = if (isCameraLocked) Color(0xFF1F3B2C) else Color(0xFF282C3A),
+                                contentColor = if (isCameraLocked) Color(0xFF00FF9D) else Color.White
+                            )
+                        ) {
+                            Text(
+                                text = if (isCameraLocked) "🔒 Locked (Tap to Unlock)" else "🔓 Unlocked (Tap to Lock)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
 
                 Button(
@@ -259,7 +287,7 @@ fun FaceCamStudioScreen() {
                     )
                 ) {
                     Text(
-                        text = if (isAnnotationRunning) "Stop Screen Annotation Tool" else "Launch Floating Annotation Tool",
+                        text = if (isAnnotationRunning) "Stop Floating Pencil & Lock Menu" else "Launch Floating Pencil & Lock Menu",
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -284,37 +312,45 @@ fun FaceCamStudioScreen() {
             ) {
                 val pct = (heightPercent * 100).roundToInt()
                 Text(
-                    text = "Top Camera Height: $pct% Cam / ${100 - pct}% App",
+                    text = "Top Strip Preset: $pct% Cam / ${100 - pct}% App",
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White
                 )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     listOf(
-                        "30 / 70" to 0.30f,
-                        "40 / 60" to 0.40f,
-                        "50 / 50" to 0.50f
+                        "20/80" to 0.20f,
+                        "30/70" to 0.30f,
+                        "40/60" to 0.40f,
+                        "50/50" to 0.50f
                     ).forEach { (label, ratio) ->
                         val selected = kotlin.math.abs(heightPercent - ratio) < 0.01f
                         FilledTonalButton(
-                            onClick = { OverlayState.heightPercent.value = ratio },
+                            onClick = {
+                                OverlayState.heightPercent.value = ratio
+                                OverlayState.snapToTopSignal.value += 1
+                            },
                             modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp),
                             colors = ButtonDefaults.filledTonalButtonColors(
                                 containerColor = if (selected) Color(0xFF00E5FF) else Color(0xFF282C3A),
                                 contentColor = if (selected) Color.Black else Color.White
                             )
                         ) {
-                            Text(label, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(label, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                     }
                 }
 
                 Slider(
                     value = heightPercent,
-                    onValueChange = { OverlayState.heightPercent.value = it },
+                    onValueChange = {
+                        OverlayState.heightPercent.value = it
+                        OverlayState.snapToTopSignal.value += 1
+                    },
                     valueRange = 0.20f..0.55f
                 )
             }
@@ -343,6 +379,17 @@ fun FaceCamStudioScreen() {
                 }
 
                 Text(
+                    text = "Face Vertical Position: ${(facePanRatio * 100).roundToInt()}%",
+                    color = Color.White,
+                    fontSize = 14.sp
+                )
+                Slider(
+                    value = facePanRatio,
+                    onValueChange = { OverlayState.facePanRatio.value = it },
+                    valueRange = -1.0f..1.0f
+                )
+
+                Text(
                     text = "Brightness Boost: ${(brightnessBoost * 100).roundToInt()}%",
                     color = Color.White,
                     fontSize = 14.sp
@@ -356,7 +403,7 @@ fun FaceCamStudioScreen() {
         }
 
         Text(
-            text = "Zero Mic Access: No RECORD_AUDIO permission is requested. YouTube Live keeps full microphone priority.",
+            text = "Tip: Lock FaceCam (🔒) inside the floating Pencil menu so touches pass through to apps behind it.",
             color = Color.Gray,
             fontSize = 12.sp
         )
