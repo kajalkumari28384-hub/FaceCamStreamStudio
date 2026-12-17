@@ -45,7 +45,6 @@ import kotlin.math.roundToInt
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Keep screen awake during live streams
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         setContent {
@@ -201,12 +200,12 @@ fun FaceCamStudioScreen() {
                 isCameraOverlayRunning -> {
                     Text(
                         text = if (isCameraLocked) {
-                            "FaceCam LOCKED (Touch Pass-Through Active)\nUnlock from the floating Pencil menu (🔓) to move/resize"
+                            "FaceCam LOCKED (Touch Pass-Through Active)\nTap 🔒 on FaceCam top-left corner anytime to unlock"
                         } else {
-                            "FaceCam UNLOCKED (Adjustable)\nDrag to move • Drag ⤡ corner to resize • 2-finger pinch to zoom"
+                            "FaceCam UNLOCKED\nDrag to move • Drag 4 edge bars to crop • Drag ⤡ to resize\nTap 🔓 top-left to Lock • Tap ✎ top-right for Pencil"
                         },
                         color = if (isCameraLocked) Color(0xFF00FF9D) else Color(0xFF00E5FF),
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         lineHeight = 18.sp,
                         modifier = Modifier.padding(12.dp)
                     )
@@ -257,24 +256,19 @@ fun FaceCamStudioScreen() {
                 }
 
                 if (isCameraOverlayRunning) {
-                    Row(
+                    FilledTonalButton(
+                        onClick = { OverlayState.isCameraLocked.value = !isCameraLocked },
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = if (isCameraLocked) Color(0xFF1F3B2C) else Color(0xFF282C3A),
+                            contentColor = if (isCameraLocked) Color(0xFF00FF9D) else Color.White
+                        )
                     ) {
-                        FilledTonalButton(
-                            onClick = { OverlayState.isCameraLocked.value = !isCameraLocked },
-                            modifier = Modifier.weight(1f),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = if (isCameraLocked) Color(0xFF1F3B2C) else Color(0xFF282C3A),
-                                contentColor = if (isCameraLocked) Color(0xFF00FF9D) else Color.White
-                            )
-                        ) {
-                            Text(
-                                text = if (isCameraLocked) "🔒 Locked (Tap to Unlock)" else "🔓 Unlocked (Tap to Lock)",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                        Text(
+                            text = if (isCameraLocked) "🔒 Locked (Tap to Unlock)" else "🔓 Unlocked (Tap to Lock)",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
 
@@ -287,7 +281,7 @@ fun FaceCamStudioScreen() {
                     )
                 ) {
                     Text(
-                        text = if (isAnnotationRunning) "Stop Floating Pencil & Lock Menu" else "Launch Floating Pencil & Lock Menu",
+                        text = if (isAnnotationRunning) "Stop Screen Annotation Tool" else "Launch Screen Annotation Tool",
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -403,7 +397,7 @@ fun FaceCamStudioScreen() {
         }
 
         Text(
-            text = "Tip: Lock FaceCam (🔒) inside the floating Pencil menu so touches pass through to apps behind it.",
+            text = "Zero Mic Access: No RECORD_AUDIO permission is requested. YouTube Live keeps full microphone priority.",
             color = Color.Gray,
             fontSize = 12.sp
         )

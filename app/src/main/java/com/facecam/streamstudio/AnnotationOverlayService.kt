@@ -4,22 +4,23 @@ import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
-import android.os.IBinder
 import android.util.TypedValue
 import android.view.*
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import kotlin.math.*
 
-class AnnotationOverlayService : Service() {
+class AnnotationOverlayService : LifecycleService() {
 
     enum class DrawTool { ARROW, RECTANGLE, CIRCLE }
 
@@ -65,18 +66,19 @@ class AnnotationOverlayService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         setupCanvasOverlay()
         setupFloatingControls()
+        observeSignals()
     }
 
     private fun startForegroundServiceNotification() {
         val channelId = "annotation_overlay_channel"
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
-            NotificationChannel(channelId, "Screen Annotation & Lock Menu", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(channelId, "Screen Annotation", NotificationManager.IMPORTANCE_LOW)
         )
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Annotation & FaceCam Lock Ready")
-            .setContentText("Tap middle-right pencil icon to draw or lock/unlock FaceCam")
+            .setContentTitle("Annotation Tool Ready")
+            .setContentText("Tap pencil icon to draw on screen")
             .setSmallIcon(android.R.drawable.ic_menu_edit)
             .setOngoing(true)
             .build()
@@ -144,15 +146,11 @@ class AnnotationOverlayService : Service() {
         dotYellow = makeColorDot(colorYellow) { selectColor(colorYellow) }
         dotCyan = makeColorDot(colorCyan) { selectColor(colorCyan) }
 
-        // FaceCam Lock / Unlock button right inside the floating Pencil menu:
-        // - Locked (🔒): FaceCam is frozen in place & touches pass through to apps behind it
-        // - Unlocked (🔓): Automatically exits drawing mode so you can drag/resize FaceCam right away
         btnCamLock = makeToolButton("🔓") {
             val newLocked = !OverlayState.isCameraLocked.value
             OverlayState.isCameraLocked.value = newLocked
             updateCameraLockButton()
             if (!newLocked) {
-                // Exit drawing canvas pass-through so user can immediately drag/resize FaceCam
                 setDrawingMode(false)
             }
         }
@@ -239,6 +237,27 @@ class AnnotationOverlayService : Service() {
         updateColorHighlights()
         updateCameraLockButton()
         windowManager.addView(controlContainer, controlParams)
+
+        // When launched directly from FaceCam's top-right Pencil icon, open toolbar immediately!
+        setDrawingMode(true)
+    }
+
+    private fun observeSignals() {
+        var lastToggle = OverlayState.toggleAnnotationSignal.value
+        lifecycleScope.launch {
+            OverlayState.toggleAnnotationSignal.collect { count ->
+                if (count != lastToggle) {
+                    lastToggle = count
+                    setDrawingMode(!isDrawingMode)
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            OverlayState.isCameraLocked.collect {
+                updateCameraLockButton()
+            }
+        }
     }
 
     private fun setDrawingMode(enabled: Boolean) {
@@ -347,9 +366,10 @@ class AnnotationOverlayService : Service() {
         ).roundToInt()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        super.onStartCommand(intent, flags, startId)
+        return START_STICKY
+    }
 
     override fun onDestroy() {
         OverlayState.isAnnotationRunning.value = false
