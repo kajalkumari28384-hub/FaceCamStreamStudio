@@ -9,7 +9,10 @@ import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.hardware.camera2.CaptureRequest
 import android.os.Build
+import android.util.Range
+import android.util.Size
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -18,9 +21,14 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.app.NotificationCompat
@@ -37,7 +45,7 @@ object OverlayState {
     val isMirrored = MutableStateFlow(true)
     val brightnessBoost = MutableStateFlow(0.0f)
     val facePanRatio = MutableStateFlow(0.0f)
-    val isCameraLocked = MutableStateFlow(false) // true = locked + touch pass-through
+    val isCameraLocked = MutableStateFlow(false)
     val snapToTopSignal = MutableStateFlow(0)
     val toggleAnnotationSignal = MutableStateFlow(0)
     val isCameraOverlayRunning = MutableStateFlow(false)
@@ -51,20 +59,14 @@ class CameraOverlayService : LifecycleService() {
     private var previewView: PreviewView? = null
     private var borderView: View? = null
     private var resizeHandle: TextView? = null
+    private var lockButton: TextView? = null
+    private var pencilButton: TextView? = null
 
-    // 4-side edge crop bars (visible ONLY when unlocked)
+    // 4-side flush outer-edge crop bars (visible ONLY when unlocked)
     private var cropTopHandle: View? = null
     private var cropBottomHandle: View? = null
     private var cropLeftHandle: View? = null
     private var cropRightHandle: View? = null
-
-    // Separate tiny always-tappable corner buttons pinned to FaceCam top-left (Lock) & top-right (Pencil)
-    // Keeping them in separate tiny overlay windows means even when FaceCam is LOCKED (FLAG_NOT_TOUCHABLE),
-    // touches pass through FaceCam to apps behind it while Lock & Pencil remain 1-tap accessible!
-    private var lockButtonOverlay: TextView? = null
-    private var lockButtonParams: WindowManager.LayoutParams? = null
-    private var pencilButtonOverlay: TextView? = null
-    private var pencilButtonParams: WindowManager.LayoutParams? = null
 
     private var layoutParams: WindowManager.LayoutParams? = null
     private var cameraProvider: ProcessCameraProvider? = null
@@ -74,7 +76,6 @@ class CameraOverlayService : LifecycleService() {
     private var screenHeight = 2400
     private var currentZoomRatio = 1.0f
 
-    // Track preview translation for clean 4-side cropping
     private var previewOffsetX = 0f
     private var previewOffsetY = 0f
 
@@ -89,7 +90,6 @@ class CameraOverlayService : LifecycleService() {
         screenHeight = metrics.heightPixels
 
         setupOverlayWindow()
-        setupCornerControlOverlays()
         startFrontCamera()
         observeSettings()
     }
@@ -102,8 +102,8 @@ class CameraOverlayService : LifecycleService() {
         )
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("FaceCam Overlay Active")
-            .setContentText("Top-left 🔒 to Lock/Unlock • Top-right ✎ for Pencil")
+            .setContentTitle("FaceCam Overlay Active (Battery Saver)")
+            .setContentText("720p 30fps • Top-left 🔒 Lock • Top-right ✎ Pencil")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
             .build()
@@ -124,12 +124,14 @@ class CameraOverlayService : LifecycleService() {
             setBackgroundColor(Color.BLACK)
             clipChildren = true
             clipToPadding = true
+            alpha = 1.0f // Always 100% solid camera opacity
         }
 
         val preview = PreviewView(this).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             scaleType = PreviewView.ScaleType.FILL_CENTER
             scaleX = if (OverlayState.isMirrored.value) -1f else 1f
+            alpha = 1.0f
         }
 
         val initialPreviewHeight = max(initialHeight, (initialWidth * 4) / 3)
@@ -142,11 +144,11 @@ class CameraOverlayService : LifecycleService() {
             )
         )
 
-        // Cyan edit border (visible ONLY when unlocked)
+        // Subtle cyan edit border (visible ONLY when unlocked)
         val border = View(this).apply {
             background = GradientDrawable().apply {
                 setColor(Color.TRANSPARENT)
-                setStroke(dp(2), Color.parseColor("#CC00E5FF"))
+                setStroke(dp(1), Color.parseColor("#B300E5FF"))
             }
         }
         root.addView(
@@ -157,29 +159,29 @@ class CameraOverlayService : LifecycleService() {
             )
         )
 
-        // --- 4-Side Edge Crop Handles (visible ONLY when unlocked) ---
-        val topCrop = makeEdgeCropHandle(isHorizontal = true)
+        // --- 4-Side Flush Outer-Edge Crop Handles (ultra-thin 3dp bar flush on edge, never intrudes into face) ---
+        val topCrop = makeFlushEdgeCropHandle(EdgeSide.TOP)
         root.addView(
             topCrop,
-            FrameLayout.LayoutParams(dp(56), dp(22), Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+            FrameLayout.LayoutParams(dp(44), dp(14), Gravity.TOP or Gravity.CENTER_HORIZONTAL)
         )
 
-        val bottomCrop = makeEdgeCropHandle(isHorizontal = true)
+        val bottomCrop = makeFlushEdgeCropHandle(EdgeSide.BOTTOM)
         root.addView(
             bottomCrop,
-            FrameLayout.LayoutParams(dp(56), dp(22), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            FrameLayout.LayoutParams(dp(44), dp(14), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
         )
 
-        val leftCrop = makeEdgeCropHandle(isHorizontal = false)
+        val leftCrop = makeFlushEdgeCropHandle(EdgeSide.LEFT)
         root.addView(
             leftCrop,
-            FrameLayout.LayoutParams(dp(22), dp(56), Gravity.START or Gravity.CENTER_VERTICAL)
+            FrameLayout.LayoutParams(dp(14), dp(44), Gravity.START or Gravity.CENTER_VERTICAL)
         )
 
-        val rightCrop = makeEdgeCropHandle(isHorizontal = false)
+        val rightCrop = makeFlushEdgeCropHandle(EdgeSide.RIGHT)
         root.addView(
             rightCrop,
-            FrameLayout.LayoutParams(dp(22), dp(56), Gravity.END or Gravity.CENTER_VERTICAL)
+            FrameLayout.LayoutParams(dp(14), dp(44), Gravity.END or Gravity.CENTER_VERTICAL)
         )
 
         attachCropListener(topCrop, EdgeSide.TOP)
@@ -187,12 +189,62 @@ class CameraOverlayService : LifecycleService() {
         attachCropListener(leftCrop, EdgeSide.LEFT)
         attachCropListener(rightCrop, EdgeSide.RIGHT)
 
-        // --- Bottom-Right Corner Resize Handle (returns to normal proportional resize & resets crop) ---
+        // --- Compact Top-Left Lock/Unlock Badge (22dp, tucked flush into corner, slightly translucent 0.72f) ---
+        val lockBtn = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            gravity = Gravity.CENTER
+            alpha = 0.72f
+            setOnClickListener {
+                OverlayState.isCameraLocked.value = !OverlayState.isCameraLocked.value
+            }
+        }
+        root.addView(
+            lockBtn,
+            FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP or Gravity.START).apply {
+                leftMargin = dp(2)
+                topMargin = dp(2)
+            }
+        )
+
+        // --- Compact Top-Right Pencil Badge (22dp, tucked flush into corner, slightly translucent 0.72f) ---
+        val pencilBtn = TextView(this).apply {
+            text = "✎"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            gravity = Gravity.CENTER
+            alpha = 0.72f
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#99161B26"))
+                setStroke(dp(1), Color.parseColor("#8800E5FF"))
+            }
+            setOnClickListener {
+                if (!OverlayState.isAnnotationRunning.value) {
+                    ContextCompat.startForegroundService(
+                        this@CameraOverlayService,
+                        Intent(this@CameraOverlayService, AnnotationOverlayService::class.java)
+                    )
+                } else {
+                    OverlayState.toggleAnnotationSignal.value += 1
+                }
+            }
+        }
+        root.addView(
+            pencilBtn,
+            FrameLayout.LayoutParams(dp(22), dp(22), Gravity.TOP or Gravity.END).apply {
+                rightMargin = dp(2)
+                topMargin = dp(2)
+            }
+        )
+
+        // --- Compact Bottom-Right Resize Handle (22dp, tucked into corner, visible ONLY when unlocked) ---
         val handle = TextView(this).apply {
             text = "⤡"
             setTextColor(Color.BLACK)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             gravity = Gravity.CENTER
+            alpha = 0.85f
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor("#E600E5FF"))
@@ -201,9 +253,9 @@ class CameraOverlayService : LifecycleService() {
         }
         root.addView(
             handle,
-            FrameLayout.LayoutParams(dp(30), dp(30), Gravity.BOTTOM or Gravity.END).apply {
-                rightMargin = dp(6)
-                bottomMargin = dp(6)
+            FrameLayout.LayoutParams(dp(22), dp(22), Gravity.BOTTOM or Gravity.END).apply {
+                rightMargin = dp(2)
+                bottomMargin = dp(2)
             }
         )
 
@@ -213,7 +265,7 @@ class CameraOverlayService : LifecycleService() {
         var resizeStartH = 0
 
         handle.setOnTouchListener { _, event ->
-            if (OverlayState.isCameraLocked.value) return@setOnTouchListener false
+            if (OverlayState.isCameraLocked.value) return@setOnTouchListener true
             val params = layoutParams ?: return@setOnTouchListener false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -224,8 +276,8 @@ class CameraOverlayService : LifecycleService() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val minW = dp(115)
-                    val minH = dp(90)
+                    val minW = dp(110)
+                    val minH = dp(85)
                     val maxH = (screenHeight * 0.75f).roundToInt()
 
                     val newW = (resizeStartW + (event.rawX - resizeStartRawX).roundToInt())
@@ -238,17 +290,15 @@ class CameraOverlayService : LifecycleService() {
                     params.x = params.x.coerceIn(0, (screenWidth - newW).coerceAtLeast(0))
                     params.y = params.y.coerceIn(0, (screenHeight - newH).coerceAtLeast(0))
 
-                    // Resizing returns frame cleanly to normal proportional framing (clears edge crop)
                     resetToProportionalFrame(newW, newH)
                     windowManager.updateViewLayout(root, params)
-                    syncCornerButtons()
                     true
                 }
                 else -> true
             }
         }
 
-        // --- Camera Body Touch Listener (Move Window / 2-Finger Pinch Zoom & Vertical Pan) ---
+        // --- Camera Body Touch Listener (1-finger Move / 2-finger Pinch Zoom & Vertical Pan) ---
         var moveStartRawX = 0f
         var moveStartRawY = 0f
         var moveStartWinX = 0
@@ -280,7 +330,8 @@ class CameraOverlayService : LifecycleService() {
         )
 
         root.setOnTouchListener { _, event ->
-            if (OverlayState.isCameraLocked.value) return@setOnTouchListener false
+            // When locked, ignore all move/zoom/crop gestures while keeping 100% opaque camera quality
+            if (OverlayState.isCameraLocked.value) return@setOnTouchListener true
             val params = layoutParams ?: return@setOnTouchListener false
 
             scaleDetector.onTouchEvent(event)
@@ -306,7 +357,6 @@ class CameraOverlayService : LifecycleService() {
                         params.x = (moveStartWinX + dx).coerceIn(0, (screenWidth - params.width).coerceAtLeast(0))
                         params.y = (moveStartWinY + dy).coerceIn(0, (screenHeight - params.height).coerceAtLeast(0))
                         windowManager.updateViewLayout(root, params)
-                        syncCornerButtons()
                     } else if (event.pointerCount == 2) {
                         val midY = (event.getY(0) + event.getY(1)) / 2f
                         val dy = midY - lastTwoFingerY
@@ -327,22 +377,30 @@ class CameraOverlayService : LifecycleService() {
             true
         }
 
+        // PixelFormat.OPAQUE + alpha=1.0f guarantees:
+        // 1. ZERO transparency/dimming bug on Android 12+/MIUI/HyperOS when locked
+        // 2. Significant GPU & battery savings (skips per-frame alpha compositing)
         val params = WindowManager.LayoutParams(
             initialWidth,
             initialHeight,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            buildWindowFlags(OverlayState.isCameraLocked.value),
-            PixelFormat.TRANSLUCENT
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            PixelFormat.OPAQUE
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = 0
             y = 0
+            alpha = 1.0f
         }
 
         container = root
         previewView = preview
         borderView = border
         resizeHandle = handle
+        lockButton = lockBtn
+        pencilButton = pencilBtn
         cropTopHandle = topCrop
         cropBottomHandle = bottomCrop
         cropLeftHandle = leftCrop
@@ -356,18 +414,24 @@ class CameraOverlayService : LifecycleService() {
 
     private enum class EdgeSide { TOP, BOTTOM, LEFT, RIGHT }
 
-    private fun makeEdgeCropHandle(isHorizontal: Boolean): FrameLayout {
+    private fun makeFlushEdgeCropHandle(side: EdgeSide): FrameLayout {
         val touchBox = FrameLayout(this)
         val pill = View(this).apply {
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E6FFFFFF"))
-                cornerRadius = dp(4).toFloat()
-                setStroke(dp(1), Color.parseColor("#CC00E5FF"))
+                setColor(Color.parseColor("#CCFFFFFF"))
+                cornerRadius = dp(2).toFloat()
             }
         }
-        val pillW = if (isHorizontal) dp(34) else dp(5)
-        val pillH = if (isHorizontal) dp(5) else dp(34)
-        touchBox.addView(pill, FrameLayout.LayoutParams(pillW, pillH, Gravity.CENTER))
+        val isHorizontal = side == EdgeSide.TOP || side == EdgeSide.BOTTOM
+        val pillW = if (isHorizontal) dp(26) else dp(3)
+        val pillH = if (isHorizontal) dp(3) else dp(26)
+        val pillGravity = when (side) {
+            EdgeSide.TOP -> Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            EdgeSide.BOTTOM -> Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            EdgeSide.LEFT -> Gravity.START or Gravity.CENTER_VERTICAL
+            EdgeSide.RIGHT -> Gravity.END or Gravity.CENTER_VERTICAL
+        }
+        touchBox.addView(pill, FrameLayout.LayoutParams(pillW, pillH, pillGravity))
         return touchBox
     }
 
@@ -383,7 +447,7 @@ class CameraOverlayService : LifecycleService() {
         var startOffY = 0f
 
         handleView.setOnTouchListener { _, event ->
-            if (OverlayState.isCameraLocked.value) return@setOnTouchListener false
+            if (OverlayState.isCameraLocked.value) return@setOnTouchListener true
             val params = layoutParams ?: return@setOnTouchListener false
             val root = container ?: return@setOnTouchListener false
             val pView = previewView ?: return@setOnTouchListener false
@@ -420,7 +484,6 @@ class CameraOverlayService : LifecycleService() {
                                 lp.height = newH
                                 pView.layoutParams = lp
                             }
-                            // Shift preview opposite to container center shift so image stays frozen while top crops
                             val maxPanY = ((lp.height - newH) / 2f).coerceAtLeast(0f)
                             previewOffsetY = (startOffY - appliedDy / 2f).coerceIn(-maxPanY, maxPanY)
                             pView.translationY = previewOffsetY
@@ -475,7 +538,6 @@ class CameraOverlayService : LifecycleService() {
                     }
 
                     windowManager.updateViewLayout(root, params)
-                    syncCornerButtons()
                     true
                 }
                 else -> true
@@ -483,139 +545,28 @@ class CameraOverlayService : LifecycleService() {
         }
     }
 
-    private fun setupCornerControlOverlays() {
-        val btnSize = dp(32)
+    private fun applyLockVisuals(locked: Boolean) {
+        val editVis = if (locked) View.GONE else View.VISIBLE
+        borderView?.visibility = editVis
+        resizeHandle?.visibility = editVis
+        cropTopHandle?.visibility = editVis
+        cropBottomHandle?.visibility = editVis
+        cropLeftHandle?.visibility = editVis
+        cropRightHandle?.visibility = editVis
 
-        // 1) Top-Left Lock/Unlock Button (always tappable right on FaceCam's top-left corner)
-        val lockBtn = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            gravity = Gravity.CENTER
-            setOnClickListener {
-                OverlayState.isCameraLocked.value = !OverlayState.isCameraLocked.value
-            }
-        }
-        val lockParams = WindowManager.LayoutParams(
-            btnSize,
-            btnSize,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-        }
-
-        // 2) Top-Right Pencil Launcher Button (launches or toggles Annotation Tool right from FaceCam)
-        val pencilBtn = TextView(this).apply {
-            text = "✎"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            gravity = Gravity.CENTER
+        lockButton?.apply {
+            text = if (locked) "🔒" else "🔓"
+            alpha = if (locked) 0.68f else 0.80f
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#88161B26"))
-                setStroke(dp(1), Color.parseColor("#AA00E5FF"))
-            }
-            setOnClickListener {
-                if (!OverlayState.isAnnotationRunning.value) {
-                    ContextCompat.startForegroundService(
-                        this@CameraOverlayService,
-                        Intent(this@CameraOverlayService, AnnotationOverlayService::class.java)
-                    )
-                } else {
-                    OverlayState.toggleAnnotationSignal.value += 1
-                }
+                setColor(Color.parseColor("#99161B26"))
+                setStroke(
+                    dp(1),
+                    Color.parseColor(if (locked) "#8800FF9D" else "#AAFFE600")
+                )
             }
         }
-        val pencilParams = WindowManager.LayoutParams(
-            btnSize,
-            btnSize,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-        }
-
-        lockButtonOverlay = lockBtn
-        lockButtonParams = lockParams
-        pencilButtonOverlay = pencilBtn
-        pencilButtonParams = pencilParams
-
-        windowManager.addView(lockBtn, lockParams)
-        windowManager.addView(pencilBtn, pencilParams)
-        updateLockButtonStyle(OverlayState.isCameraLocked.value)
-        syncCornerButtons()
-    }
-
-    private fun updateLockButtonStyle(locked: Boolean) {
-        val btn = lockButtonOverlay ?: return
-        btn.text = if (locked) "🔒" else "🔓"
-        btn.alpha = if (locked) 0.55f else 0.95f
-        btn.background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            if (locked) {
-                setColor(Color.parseColor("#88161B26"))
-                setStroke(dp(1), Color.parseColor("#AA00FF9D"))
-            } else {
-                setColor(Color.parseColor("#CC161B26"))
-                setStroke(dp(1), Color.parseColor("#FFFFE600"))
-            }
-        }
-        pencilButtonOverlay?.alpha = if (locked) 0.65f else 0.95f
-    }
-
-    private fun syncCornerButtons() {
-        val cam = layoutParams ?: return
-        val margin = dp(6)
-        val btnSize = dp(32)
-
-        lockButtonOverlay?.let { btn ->
-            lockButtonParams?.let { lp ->
-                lp.x = (cam.x + margin).coerceIn(0, screenWidth - btnSize)
-                lp.y = (cam.y + margin).coerceIn(0, screenHeight - btnSize)
-                try {
-                    windowManager.updateViewLayout(btn, lp)
-                } catch (_: Exception) {
-                }
-            }
-        }
-
-        pencilButtonOverlay?.let { btn ->
-            pencilButtonParams?.let { lp ->
-                lp.x = (cam.x + cam.width - btnSize - margin).coerceIn(0, screenWidth - btnSize)
-                lp.y = (cam.y + margin).coerceIn(0, screenHeight - btnSize)
-                try {
-                    windowManager.updateViewLayout(btn, lp)
-                } catch (_: Exception) {
-                }
-            }
-        }
-    }
-
-    private fun buildWindowFlags(locked: Boolean): Int {
-        var flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-        if (locked) {
-            flags = flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        }
-        return flags
-    }
-
-    private fun applyLockVisuals(locked: Boolean) {
-        val visibility = if (locked) View.GONE else View.VISIBLE
-        borderView?.visibility = visibility
-        resizeHandle?.visibility = visibility
-        cropTopHandle?.visibility = visibility
-        cropBottomHandle?.visibility = visibility
-        cropLeftHandle?.visibility = visibility
-        cropRightHandle?.visibility = visibility
-        updateLockButtonStyle(locked)
+        pencilButton?.alpha = if (locked) 0.68f else 0.80f
     }
 
     private fun resetToProportionalFrame(winWidth: Int, winHeight: Int) {
@@ -652,16 +603,32 @@ class CameraOverlayService : LifecycleService() {
         params.y = 0
         resetToProportionalFrame(newWidth, newHeight)
         windowManager.updateViewLayout(root, params)
-        syncCornerButtons()
     }
 
+    @OptIn(ExperimentalCamera2Interop::class)
     private fun startFrontCamera() {
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
             val provider = future.get()
             cameraProvider = provider
 
-            val preview = Preview.Builder().build().also {
+            // Battery-saving 720p @ 24-30 FPS preview pipeline (crisp on vertical streams, low heat & battery)
+            val resolutionSelector = ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(720, 960),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    )
+                )
+                .build()
+
+            val previewBuilder = Preview.Builder()
+                .setResolutionSelector(resolutionSelector)
+
+            Camera2Interop.Extender(previewBuilder)
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(24, 30))
+
+            val preview = previewBuilder.build().also {
                 it.surfaceProvider = previewView?.surfaceProvider
             }
 
@@ -700,11 +667,7 @@ class CameraOverlayService : LifecycleService() {
 
         lifecycleScope.launch {
             OverlayState.isCameraLocked.collect { locked ->
-                val params = layoutParams ?: return@collect
-                val root = container ?: return@collect
-                params.flags = buildWindowFlags(locked)
                 applyLockVisuals(locked)
-                windowManager.updateViewLayout(root, params)
             }
         }
 
@@ -758,16 +721,12 @@ class CameraOverlayService : LifecycleService() {
             cameraProvider?.unbindAll()
         } catch (_: Exception) {
         }
-        listOf(lockButtonOverlay, pencilButtonOverlay, container).forEach { view ->
-            view?.let {
-                try {
-                    windowManager.removeView(it)
-                } catch (_: Exception) {
-                }
+        container?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {
             }
         }
-        lockButtonOverlay = null
-        pencilButtonOverlay = null
         container = null
         previewView = null
         super.onDestroy()

@@ -120,20 +120,21 @@ class AnnotationOverlayService : LifecycleService() {
         triggerButton = TextView(this).apply {
             text = "✎"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             gravity = Gravity.CENTER
-            background = makeCircleBg(Color.parseColor("#CC161B26"), Color.parseColor("#00E5FF"), dp(2))
-            layoutParams = LinearLayout.LayoutParams(dp(46), dp(46))
+            alpha = 0.78f
+            background = makeCircleBg(Color.parseColor("#CC161B26"), Color.parseColor("#00E5FF"), dp(1))
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
         }
 
         toolbarLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             visibility = View.GONE
-            setPadding(dp(6), dp(8), dp(6), dp(8))
+            setPadding(dp(5), dp(6), dp(5), dp(6))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#E6161B26"))
-                cornerRadius = dp(24).toFloat()
+                cornerRadius = dp(20).toFloat()
                 setStroke(dp(1), Color.parseColor("#44FFFFFF"))
             }
         }
@@ -188,7 +189,7 @@ class AnnotationOverlayService : LifecycleService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenWidth - dp(54)
+            x = screenWidth - dp(44)
             y = (screenHeight * 0.45f).roundToInt()
         }
 
@@ -217,7 +218,7 @@ class AnnotationOverlayService : LifecycleService() {
                     if (isDragging) {
                         val minSafeY = (screenHeight * 0.16f).roundToInt()
                         val maxSafeY = screenHeight - dp(80)
-                        controlParams.x = (startX + dx).coerceIn(0, screenWidth - dp(50))
+                        controlParams.x = (startX + dx).coerceIn(0, screenWidth - dp(42))
                         controlParams.y = (startY + dy).coerceIn(minSafeY, maxSafeY)
                         windowManager.updateViewLayout(controlContainer, controlParams)
                     }
@@ -238,7 +239,6 @@ class AnnotationOverlayService : LifecycleService() {
         updateCameraLockButton()
         windowManager.addView(controlContainer, controlParams)
 
-        // When launched directly from FaceCam's top-right Pencil icon, open toolbar immediately!
         setDrawingMode(true)
     }
 
@@ -319,9 +319,9 @@ class AnnotationOverlayService : LifecycleService() {
         return TextView(this).apply {
             text = label
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(dp(38), dp(36)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
                 topMargin = dp(2)
                 bottomMargin = dp(2)
             }
@@ -332,9 +332,9 @@ class AnnotationOverlayService : LifecycleService() {
     private fun makeColorDot(color: Int, onClick: () -> Unit): View {
         return View(this).apply {
             background = makeCircleBg(color, Color.TRANSPARENT, 0)
-            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
-                topMargin = dp(4)
-                bottomMargin = dp(4)
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                topMargin = dp(3)
+                bottomMargin = dp(3)
             }
             setOnClickListener { onClick() }
         }
@@ -343,9 +343,9 @@ class AnnotationOverlayService : LifecycleService() {
     private fun makeDivider(): View {
         return View(this).apply {
             setBackgroundColor(Color.parseColor("#33FFFFFF"))
-            layoutParams = LinearLayout.LayoutParams(dp(24), dp(1)).apply {
-                topMargin = dp(4)
-                bottomMargin = dp(4)
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(1)).apply {
+                topMargin = dp(3)
+                bottomMargin = dp(3)
             }
         }
     }

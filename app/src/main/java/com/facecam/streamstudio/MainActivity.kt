@@ -4,10 +4,13 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Range
+import android.util.Size
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -17,9 +20,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
@@ -200,9 +208,9 @@ fun FaceCamStudioScreen() {
                 isCameraOverlayRunning -> {
                     Text(
                         text = if (isCameraLocked) {
-                            "FaceCam LOCKED (Touch Pass-Through Active)\nTap 🔒 on FaceCam top-left corner anytime to unlock"
+                            "FaceCam LOCKED (100% Solid Quality)\nTap 🔒 on top-left corner anytime to unlock"
                         } else {
-                            "FaceCam UNLOCKED\nDrag to move • Drag 4 edge bars to crop • Drag ⤡ to resize\nTap 🔓 top-left to Lock • Tap ✎ top-right for Pencil"
+                            "FaceCam UNLOCKED\nDrag to move • Drag outer edge bars to crop • Drag ⤡ to resize\nTap 🔓 top-left to Lock • Tap ✎ top-right for Pencil"
                         },
                         color = if (isCameraLocked) Color(0xFF00FF9D) else Color(0xFF00E5FF),
                         fontSize = 12.sp,
@@ -397,13 +405,14 @@ fun FaceCamStudioScreen() {
         }
 
         Text(
-            text = "Zero Mic Access: No RECORD_AUDIO permission is requested. YouTube Live keeps full microphone priority.",
+            text = "Battery Saver Active: 720p @ 30fps Opaque Pipeline • Zero Mic Access.",
             color = Color.Gray,
             fontSize = 12.sp
         )
     }
 }
 
+@OptIn(ExperimentalCamera2Interop::class)
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun InAppSmartCameraPreview(
@@ -506,7 +515,18 @@ fun InAppSmartCameraPreview(
             val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
             cameraProviderFuture.addListener({
                 val provider = cameraProviderFuture.get()
-                val preview = Preview.Builder().build().also {
+                val resSelector = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(720, 960),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                    .build()
+                val previewBuilder = Preview.Builder().setResolutionSelector(resSelector)
+                Camera2Interop.Extender(previewBuilder)
+                    .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(24, 30))
+                val preview = previewBuilder.build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
                 try {
